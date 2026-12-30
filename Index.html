@@ -1,0 +1,271 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Mountain jet</title>
+<meta name="claude:search" content="A fighter jet combat flying game with missiles and enemy jets through a mountain valley, drawn in real 3D from behind the plane. Drag or use arrow keys to steer, climb and dive around snowy peaks as the speed rises.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap">
+<style>
+/* full-screen flight view with HUD and overlay */
+:root{--bg:#0d1b2a;--ink:#f1f7ff;--hud:#ffb347;--font:'Chakra Petch',system-ui,sans-serif;color-scheme:dark}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));box-sizing:border-box;overflow:hidden}
+main{position:relative;height:100%;max-width:900px;margin:auto;padding-block:12px;box-sizing:border-box}
+#stage{position:relative;height:100%;border-radius:14px;overflow:hidden}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+#stage{background:radial-gradient(circle at 74% 14%,#fffbe8 0 2.2%,#ffe2a880 5%,transparent 22%),linear-gradient(#153a6b,#5d8fc4 28%,#becdde 43%,#becdde)}
+#hud{position:absolute;top:10px;left:14px;right:14px;display:flex;justify-content:space-between;font-weight:700;font-size:17px;text-shadow:0 1px 4px #000;pointer-events:none;font-variant-numeric:tabular-nums}
+#panel{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px;background:rgba(13,27,42,.7)}
+h1{margin:0;font-size:36px;color:var(--hud)}
+p{margin:0;font-size:17px;line-height:1.5}
+button{font:700 20px var(--font);border:0;border-radius:6px;padding:12px 36px;background:var(--hud);color:var(--bg);cursor:pointer}
+#fire{position:absolute;right:14px;bottom:14px;width:78px;height:78px;padding:0;border-radius:50%;background:#e4483b;color:#fff;font-size:18px;border:3px solid #fff8;touch-action:none;user-select:none;-webkit-user-select:none}
+#lock{position:absolute;right:14px;bottom:104px;width:78px;height:78px;padding:0;border-radius:50%;background:#ffb347;font-size:16px;border:3px solid #fff8;touch-action:none;user-select:none;-webkit-user-select:none}
+#lock.wait{background:#555f6e;color:#fff}
+#mark{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;border:2px solid #ffb347;box-shadow:0 0 6px #000;transform:rotate(45deg);pointer-events:none}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+</style>
+<main><div id="stage"><canvas id="c"></canvas>
+<div id="hud"><span>SCORE <span id="dist">0</span></span><span id="sh" aria-label="Shields">▮▮▮</span><span>BEST <span id="best">0</span></span></div>
+<button id="fire" aria-label="Fire missile">FIRE</button>
+<div id="mark" hidden></div>
+<button id="lock">LOCK</button>
+<div id="panel"><h1 id="title">Mountain jet</h1><p id="msg">Drag anywhere to steer.<br>Tap FIRE (or Space) to launch missiles.<br>Shoot enemy jets, dodge their red missiles<br>and don't hit the mountains.<br>You carry 8 missiles. They reload slowly.<br>LOCK (or L) never misses, but recharges in 12s.</p><button id="go">Take off</button></div>
+</div></main>
+<script>
+const $=id=>document.getElementById(id),c=$('c'),gl=c.getContext('webgl',{antialias:true,alpha:true,premultipliedAlpha:false});
+const JZ=12,FAR=420;
+let lockT=0,ammo=8,reload=0,shake=0,shots=[],foes=[],bad=[],fx=[],kills=0,shield=3,cool=0,foeT=0,side=1,w,h,f,jet,tgt,m=[],dist=0,best=0,on=false,last=0,next=0,keys={},drag=null;
+try{best=+localStorage.getItem('jetbest4')||0}catch(e){}
+$('best').textContent=best;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+// jagged outline in units of radius and height
+
+function peak(px,z,H,R,side){return{x:px,z,H,R,side,v:Math.random()*6|0,a:rnd(-.25,.25)}}
+function wall(z){for(const s of[-1,1])m.push(peak(s*rnd(36,50),z+rnd(0,10),rnd(22,46),rnd(14,21),1))}
+function obstacle(z){m.push(peak(rnd(-22,22),z,rnd(10,28),rnd(5,9),0))}
+function reset(){jet={x:0,y:11,vx:0,vy:0};tgt={x:0,y:11};shots=[];foes=[];bad=[];fx=[];kills=0;shield=3;cool=0;foeT=1.5;ammo=8;reload=0;shake=0;lockT=0;$('mark').hidden=true;$('sh').textContent='▮▮▮';m=[];dist=0;next=0;keys={};drag=null;
+for(let z=20;z<FAR;z+=16)wall(z);for(let z=230;z<FAR;z+=45)obstacle(z)}
+function size(){const r=c.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);w=r.width;h=r.height;c.width=w*d;c.height=h*d;buffers();f=Math.min(w*1.05,h*.95)}
+/* ---- 3D renderer ---- */
+function program(vs,fs){const p=gl.createProgram();for(const [t,src] of[[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,'#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n'+fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,src);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh));gl.attachShader(p,sh)}gl.linkProgram(p);return p}
+const PROJ=`gl_Position=vec4((p.x-cam.x)*proj.x,(p.y-cam.y)*proj.y+.16*p.z,p.z*1.004-2.004,p.z);`;
+const prog=program(`attribute vec3 a,n,col;uniform vec3 pos,scl,rot;uniform vec2 cam,proj;uniform float mirror;varying vec3 vc,vn,vp,vo,on;
+vec3 turn(vec3 v){float c=cos(rot.x),s=sin(rot.x);v.xy=vec2(v.x*c-v.y*s,v.x*s+v.y*c);c=cos(rot.y);s=sin(rot.y);v.yz=vec2(v.y*c+v.z*s,v.z*c-v.y*s);c=cos(rot.z);s=sin(rot.z);v.xz=vec2(v.x*c+v.z*s,v.z*c-v.x*s);return v;}
+void main(){vec3 p=turn(a*scl)+pos;vn=turn(n/scl);vp=p;vc=col;vo=a*scl;on=n/scl;p.y*=mirror;`+PROJ+`}`,
+`uniform float glow,gloss,rock,fire,time;uniform vec2 cam;uniform sampler2D noise;varying vec3 vc,vn,vp,vo,on;
+void main(){vec3 N=normalize(vn),base=vc;
+if(fire>.5){float t=vc.r,soft=pow(abs(dot(N,normalize(vec3(cam,0.)-vp))),.7);
+float n=texture2D(noise,vec2(vp.x*.6+vp.y*.3,t*.5-time*2.3)).r;
+vec3 k=mix(vec3(.45,.55,1.),vec3(1.,.45,.07),smoothstep(0.,.18,t));k=mix(k,vec3(.8,.16,.05),smoothstep(.45,1.,t));
+k+=vec3(.45,.35,.25)*pow(max(sin(t*19.),0.),6.)*(1.-t);
+gl_FragColor=vec4(k,clamp(pow(1.-t,.9)*soft*(.45+.8*n),0.,1.));return;}
+if(rock>.5){vec3 w=abs(normalize(on));w/=w.x+w.y+w.z;
+vec3 t=texture2D(noise,vo.zy/19.).rgb*w.x+texture2D(noise,vo.xz/19.).rgb*w.y+texture2D(noise,vo.xy/19.).rgb*w.z;
+vec3 d=texture2D(noise,(vo.xy+vo.zz*.7)/5.).rgb;
+N=normalize(N+vec3(t.g-.5,0.,t.b-.5)*1.6+vec3(d.g-.5,d.b-.5,0.)*.9);
+float h=vc.r+(t.r-.5)*.34+(d.r-.5)*.1,flatness=normalize(vn).y;
+base=mix(vec3(.25,.22,.2),vec3(.52,.46,.4),smoothstep(.3,.7,t.r*.6+d.r*.4));
+base=mix(base,mix(vec3(.13,.23,.12),vec3(.3,.38,.19),d.r),smoothstep(.34,.18,h)*smoothstep(.2,.45,flatness));
+base=mix(base,vec3(.93,.95,1.),smoothstep(.55,.63,h+(flatness-.5)*.16));}
+else if(gloss>.5){float t=texture2D(noise,vo.xz/7.).r;base*=mix(1.,.8,smoothstep(.52,.56,t));
+vec2 q=abs(fract(vo.xz*vec2(1.7,1.1))-.5);base*=1.-.12*step(.485,max(q.x,q.y));}
+vec3 L=normalize(vec3(.55,.7,-.35)),V=normalize(vec3(cam,0.)-vp);
+float d=max(dot(N,L),0.);vec3 lit=base*(mix(vec3(.32,.38,.52),vec3(.5,.46,.44),N.y*.5+.5)+vec3(1.1,.98,.82)*d*.72);
+lit+=gloss*(vec3(1.,.95,.85)*pow(max(dot(N,normalize(L+V)),0.),40.)+vec3(.35,.5,.7)*pow(1.-max(dot(N,V),0.),3.)*.5);
+vec3 k=mix(lit,base,glow);k=mix(k,vec3(.745,.804,.871),smoothstep(60.,420.,vp.z)*(1.-glow*.6));gl_FragColor=vec4(k,1.);}`);
+const water=program(`attribute vec3 a;uniform vec2 cam,proj;varying vec3 vp;void main(){vec3 p=a;vp=p;`+PROJ+`}`,
+`uniform sampler2D tex;uniform vec2 cam,res;uniform float time,dist;varying vec3 vp;
+void main(){vec2 q=vec2(vp.x,vp.z+dist),g=vec2(0.);
+vec2 D[4];D[0]=vec2(.9,.4);D[1]=vec2(-.7,.8);D[2]=vec2(.2,1.3);D[3]=vec2(2.1,-1.1);
+for(int i=0;i<4;i++){vec2 k=D[i];float ph=dot(q,k)+time*(1.6+float(i)*.7);g+=k*cos(ph)*(.06/(1.+float(i)*.4));}
+g*=1.-smoothstep(40.,260.,vp.z)*.8;
+vec3 N=normalize(vec3(-g.x,1.,-g.y)),V=normalize(vec3(cam,0.)-vp),R=reflect(-V,N);
+vec3 haze=vec3(.745,.804,.871),sky=mix(haze,vec3(.12,.34,.6),clamp(R.y*2.2,0.,1.));
+vec4 r=texture2D(tex,clamp(gl_FragCoord.xy/res+vec2(g.x,g.y)*.09,.002,.998));
+vec3 mirror=mix(sky,r.rgb,r.a);float fr=.4+.6*pow(1.-max(dot(N,V),0.),3.);
+vec3 k=mix(vec3(.02,.17,.23),mirror,fr);
+k+=vec3(1.,.9,.65)*pow(max(dot(R,normalize(vec3(.3,.3,.9))),0.),90.)*.9;
+k+=.08*smoothstep(.13,.2,length(g));
+gl_FragColor=vec4(mix(k,haze,smoothstep(80.,480.,vp.z)),1.);}`);
+gl.enable(gl.DEPTH_TEST);
+const A=['a','n','col'].map(k=>{const l=gl.getAttribLocation(prog,k);gl.enableVertexAttribArray(l);return l}),U={},W={};
+for(const k of['pos','scl','rot','cam','proj','glow','gloss','mirror','rock','noise','fire','time'])U[k]=gl.getUniformLocation(prog,k);
+for(const k of['cam','proj','res','time','dist','tex'])W[k]=gl.getUniformLocation(water,k);
+const WA=gl.getAttribLocation(water,'a'),river=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,river);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-15,0,4,15,0,4,15,0,600,-15,0,4,15,0,600,-15,0,600]),gl.STATIC_DRAW);
+// off-screen buffer that holds the mirrored scene
+const fbo=gl.createFramebuffer(),tex=gl.createTexture(),depth=gl.createRenderbuffer();let fw=1,fh=1;
+function buffers(){fw=Math.max(1,c.width>>1);fh=Math.max(1,c.height>>1);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,fw,fh,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+for(const [k,v] of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+gl.bindRenderbuffer(gl.RENDERBUFFER,depth);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,fw,fh);
+gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
+const hex=s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)/255);
+// triangle with a flat normal that points away from "from"
+function tri(o,p,q,r,col,from){const u=q.map((v,i)=>v-p[i]),v=r.map((t,i)=>t-p[i]);let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+if(n[0]*(p[0]-from[0])+n[1]*(p[1]-from[1])+n[2]*(p[2]-from[2])<0)n=n.map(t=>-t);const k=typeof col==='string'?hex(col):col;for(const t of[p,q,r])o.push(...t,...n,...k)}
+const quad=(o,a,b,c,d,col,from)=>{tri(o,a,b,c,col,from);tri(o,a,c,d,col,from)};
+function mesh(o){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(o),gl.STATIC_DRAW);return{b,n:o.length/9}}
+// write a grid of points as a smooth surface; rows wrap around
+function surface(o,g,col){const K=g.length,N=g[0].length,nm=g.map(r=>r.map(()=>[0,0,0]));
+const faces=[];for(let k=0;k<K-1;k++)for(let i=0;i<N;i++){const j=(i+1)%N;faces.push([[k,i],[k,j],[k+1,j]],[[k,i],[k+1,j],[k+1,i]])}
+for(const fc of faces){const [p,q,r]=fc.map(([k,i])=>g[k][i]),u=q.map((v,i)=>v-p[i]),v=r.map((t,i)=>t-p[i]),n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+for(const [k,i] of fc)for(let a=0;a<3;a++)nm[k][i][a]+=n[a]}
+for(const fc of faces)for(const [k,i] of fc){const n=nm[k][i],l=-(Math.hypot(...n)||1);o.push(...g[k][i],n[0]/l,n[1]/l,n[2]/l,...(col||[k/(K-1),0,0]))}}
+// rounded body through cross-sections [z, halfWidth, halfHeight, y]
+function loft(o,sec,col,cx=0,N=20){const S=sec.map(q=>[q[0],q[1],q[2],q[3]||0]),fine=[];
+for(let s=0;s<S.length-1;s++){const p=[S[s-1]||S[s],S[s],S[s+1],S[s+2]||S[s+1]];for(let k=0;k<4;k++){const t=k/4;fine.push([0,1,2,3].map(c=>{const [a,b,d,e]=p.map(q=>q[c]);const v=.5*(2*b+(d-a)*t+(2*a-5*b+4*d-e)*t*t+(3*b-a-3*d+e)*t*t*t);return c===1||c===2?Math.max(.005,v):v}))}}
+fine.push(S[S.length-1]);
+surface(o,fine.map(([z,rw,rh,y])=>Array.from({length:N},(_,i)=>{const t=-i/N*6.283;return[cx+Math.cos(t)*rw,y+Math.sin(t)*rh,z]})),hex(col))}
+// flat solid from an outline, thickness along axis d
+function slab(o,pts,d,col){const A=pts.map(p=>p.map((v,i)=>v+d[i])),B=pts.map(p=>p.map((v,i)=>v-d[i])),mid=[0,1,2].map(i=>pts.reduce((t,p)=>t+p[i],0)/pts.length);
+for(let i=1;i<pts.length-1;i++){tri(o,A[0],A[i],A[i+1],col,mid);tri(o,B[0],B[i],B[i+1],col,mid)}
+pts.forEach((_,i)=>{const j=(i+1)%pts.length;quad(o,A[i],A[j],B[j],B[i],col,mid)})}
+function jetMesh(body,dark,trim){const o=[];
+loft(o,[[-2,.55,.3],[-.8,.62,.4],[.6,.45,.42],[1.8,.3,.3],[2.6,.17,.17],[3.3,.01,.01]],body);
+loft(o,[[0,.1,.05,.36],[.7,.24,.17,.37],[1.45,.2,.14,.33],[2.15,.03,.03,.24]],'#173d66');
+for(const s of[-1,1]){
+slab(o,[[s*.4,0,1.1],[s*2.5,0,-.7],[s*2.5,0,-1.15],[s*.4,0,-1.2]],[0,.05,0],body);
+slab(o,[[s*1,.06,0],[s*1.9,.06,-.6],[s*1.5,.06,-.9],[s*.8,.06,-.6]],[0,.005,0],dark);
+slab(o,[[s*.4,0,-1.3],[s*1.35,0,-2.1],[s*1.35,0,-2.45],[s*.4,0,-2.1]],[0,.04,0],dark);
+slab(o,[[s*.42,.22,-.8],[s*.85,1.3,-1.85],[s*.85,1.3,-2.25],[s*.45,.22,-2.05]],[.03,0,0],body);
+slab(o,[[s*.77,1.1,-1.7],[s*.86,1.32,-1.87],[s*.86,1.32,-2.25],[s*.78,1.1,-2.17]],[.045,0,0],trim);
+loft(o,[[-1,.22,.25],[.7,.24,.27],[.9,.2,.22]],dark,s*.5,8);
+loft(o,[[-2.35,.19,.19],[-1.95,.27,.27]],'#343a45',s*.29);
+for(const d of[1.3,1.95]){loft(o,[[-1.15,.09,.09,-.2],[.15,.09,.09,-.2],[.45,.005,.005,-.2]],'#eef1f5',s*d,6);
+slab(o,[[s*d-.22,-.2,-1.15],[s*d,-.2,-.8],[s*d+.22,-.2,-1.15]],[0,.015,0],trim);
+slab(o,[[s*d,-.42,-1.15],[s*d,-.2,-.8],[s*d,.02,-1.15]],[.015,0,0],trim)}}
+return mesh(o)}
+const JET=jetMesh('#9aa6b5','#687483','#e4483b'),FOE=jetMesh('#7c2f3c','#46151f','#ffc53d');
+// repeating value noise, also baked into a texture with its slopes
+const lat=Array.from({length:4096},Math.random);
+function vnoise(x,y,m){const xi=Math.floor(x),yi=Math.floor(y),fx=x-xi,fy=y-yi,u=fx*fx*(3-2*fx),v=fy*fy*(3-2*fy),g=(i,j)=>lat[(((j%m)+m)%m)*64+(((i%m)+m)%m)];
+return (g(xi,yi)*(1-u)+g(xi+1,yi)*u)*(1-v)+(g(xi,yi+1)*(1-u)+g(xi+1,yi+1)*u)*v}
+const ridge=(x,y)=>{let t=0,a=.55;for(let k=0;k<4;k++){const m=1<<k;t+=a*(1-Math.abs(2*vnoise(x*m,y*m,64)-1));a*=.5}return t};
+{const N=256,H=new Float32Array(N*N),px=new Uint8Array(N*N*4);
+for(let j=0;j<N;j++)for(let i=0;i<N;i++){let t=0,a=.5;for(let m=4;m<=64;m*=2){t+=a*(m<32?1-Math.abs(2*vnoise(i/N*m,j/N*m,m)-1):vnoise(i/N*m,j/N*m,m));a*=.55}H[j*N+i]=t}
+let lo=9,hi=0;for(const v of H){lo=Math.min(lo,v);hi=Math.max(hi,v)}
+for(let j=0;j<N;j++)for(let i=0;i<N;i++){const h=(a,b)=>(H[((b+N)%N)*N+(a+N)%N]-lo)/(hi-lo),k=(j*N+i)*4;
+px.set([h(i,j)*255,Math.max(0,Math.min(1,.5+(h(i-1,j)-h(i+1,j))*3))*255,Math.max(0,Math.min(1,.5+(h(i,j-1)-h(i,j+1))*3))*255,255],k)}
+gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,px);gl.generateMipmap(gl.TEXTURE_2D);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.activeTexture(gl.TEXTURE0);gl.useProgram(prog);gl.uniform1i(U.noise,1)}
+// craggy cone with spurs and gullies; a coarse copy is used for reflections
+function mountMeshes(){const ox=rnd(0,50),oz=rnd(0,50),phase=rnd(0,6);
+const height=(r,a)=>{const x=Math.cos(a)*r,z=Math.sin(a)*r,q=r*(1+.16*Math.sin(3*a+phase)+.1*Math.sin(5*a-phase)),b=Math.max(0,1-q/1.15);
+return Math.pow(b,1.15)*(.5+.75*ridge(x*2.2+ox,z*2.2+oz))};
+let top=0;for(let k=0;k<20;k++)for(let i=0;i<36;i++)top=Math.max(top,height(k/20*1.3,i/36*6.283));
+return[[44,20],[18,8]].map(([N,K])=>{const g=[];for(let k=0;k<=K;k++){const r=1.45*(1-k/K);g.push(Array.from({length:N},(_,i)=>{const a=i/N*6.283,y=Math.min(1,height(r,a)/top);return[Math.cos(a)*r,k?y:-.05,Math.sin(a)*r]}))}
+// summit is the last ring
+const o=[];surface(o,g);for(let v=0;v<o.length;v+=9)o[v+6]=o[v+1];const M=mesh(o);M.rock=true;return M})}
+const MOUNTS=Array.from({length:6},mountMeshes);
+function pine(o,px,pz,s){const N=6;for(let i=0;i<N;i++){const a=i/N*6.283,b=(i+1)/N*6.283;tri(o,[px+Math.cos(a)*s*.35,0,pz+Math.sin(a)*s*.35],[px+Math.cos(b)*s*.35,0,pz+Math.sin(b)*s*.35],[px,s,pz],'#1f4a31',[px,0,pz])}}
+// ground tile 80 long, repeated so it scrolls without a seam
+const GROUND=(()=>{const o=[],xs=[-200,-120,-70,-45,-30,-22,-15,15,22,30,45,70,120,200];
+for(let i=0;i<xs.length-1;i++)for(let j=0;j<10;j++){if(xs[i]===-15)continue;const n=rnd(.85,1.15),col=xs[i]===-22||xs[i]===15?[.36*n,.42*n,.25*n]:[.25*n,.4*n,.24*n];
+quad(o,[xs[i],0,j*8],[xs[i+1],0,j*8],[xs[i+1],0,j*8+8],[xs[i],0,j*8+8],col,[0,-10,j*8])}
+for(let i=0;i<70;i++){const s=rnd(-1,1)<0?-1:1;pine(o,s*rnd(19,38),rnd(2,78),rnd(1,2.6))}
+// ragged shoreline: shallows, wet stones, shingle and grass, repeating every 80
+const N=32,step=80/N,shade=(c,a=.12)=>{const k=rnd(1-a,1+a);return c.map(v=>Math.min(1,v*k))};
+for(const s of[-1,1]){const pts=[];let e=11;for(let i=0;i<N;i++){e=Math.max(8.5,Math.min(13,e+rnd(-1.6,1.6)));const wet=e+rnd(.5,1.1),dry=wet+rnd(.7,2);
+pts.push([[e-rnd(.6,1.8),.05],[e,.12],[wet,.35],[dry,.5+rnd(0,.5)],[rnd(16,19),.12]])}
+const cols=[[.12,.34,.36],[.3,.27,.2],[.62,.55,.4],[.27,.39,.22]];
+for(let i=0;i<N;i++){const A=pts[i],B=pts[(i+1)%N],v=(p,j)=>[s*p[j][0],p[j][1],(i+(p===B?1:0))*step];
+for(let j=0;j<4;j++){const a=v(A,j),b=v(A,j+1),c=[s*B[j+1][0],B[j+1][1],(i+1)*step],d=[s*B[j][0],B[j][1],(i+1)*step],from=[a[0],-9,a[2]];
+tri(o,a,b,c,shade(cols[j]),from);tri(o,a,c,d,shade(cols[j]),from)}
+// boulders along the water
+for(let k=0;k<3;k++){const r=rnd(.2,k?.6:1.4),px=s*(A[1][0]+rnd(-.7,1.8)),pz=rnd(2,78),col=shade([.47,.45,.43],.3),C=[px,0,pz];
+const ring=Array.from({length:5},(_,n)=>{const t=n/5*6.283,q=r*rnd(.7,1.25);return[px+Math.cos(t)*q,0,pz+Math.sin(t)*q]}),top=[px+rnd(-.2,.2)*r,r*rnd(.6,1.1),pz];
+ring.forEach((p,n)=>tri(o,p,ring[(n+1)%5],top,shade(col),C))}}}
+return mesh(o)})();
+const BALL=(()=>{const o=[],v=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];for(const i of[0,1])for(const j of[2,3])for(const k of[4,5])tri(o,v[i],v[j],v[k],'#ffffff',[0,0,0]);return mesh(o)})();
+const tinted={};
+const FLAME=(()=>{const o=[];surface(o,[[0,1],[.12,1.12],[.3,.9],[.55,.62],[.8,.32],[1,.02]].map(([z,r],k)=>Array.from({length:14},(_,i)=>{const t=-i/14*6.283;return[Math.cos(t)*r,Math.sin(t)*r,-z]})));return mesh(o)})();
+function flames(len){const bank=clamp(-jet.vx*.045,-.9,.9),pitch=clamp((tgt.y-jet.y)*.12,-.35,.35),cb=Math.cos(bank),sb=Math.sin(bank),cp=Math.cos(pitch),sp=Math.sin(pitch);
+gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.depthMask(false);gl.uniform1f(U.fire,1);gl.uniform1f(U.time,(performance.now()/1000)%64);
+for(const e of[-.29,.29]){const x=e*cb,y=e*sb,z=-2.33,p=[jet.x+x,jet.y+y*cp+z*sp,JZ-y*sp+z*cp];
+put(FLAME,p,[.18,.18,len],[bank,pitch,0]);put(FLAME,p,[.1,.1,len*.55],[bank,pitch,0])}
+gl.uniform1f(U.fire,0);gl.depthMask(true);gl.disable(gl.BLEND)}
+function ball(col){if(!tinted[col]){const o=[],v=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];for(const i of[0,1])for(const j of[2,3])for(const k of[4,5])tri(o,v[i],v[j],v[k],col,[0,0,0]);tinted[col]=mesh(o)}return tinted[col]}
+function put(M,pos,scl=[1,1,1],rot=[0,0,0],glow=0){gl.bindBuffer(gl.ARRAY_BUFFER,M.b);A.forEach((l,i)=>gl.vertexAttribPointer(l,3,gl.FLOAT,false,36,i*12));
+gl.uniform3fv(U.pos,pos);gl.uniform3fv(U.scl,scl);gl.uniform3fv(U.rot,rot);gl.uniform1f(U.glow,glow);gl.uniform1f(U.gloss,M===JET||M===FOE?.9:0);gl.uniform1f(U.rock,M.rock?1:0);gl.drawArrays(gl.TRIANGLES,0,M.n)}
+function draw(){if(!w||!jet)return;
+const cx=jet.x*.85+rnd(-1,1)*shake,cy=jet.y+4+rnd(-1,1)*shake;
+gl.useProgram(prog);gl.uniform2f(U.cam,cx,cy);gl.uniform2f(U.proj,2*f/w,2*f/h);
+// flickers are picked once so both passes match
+const flame=rnd(1.25,1.45);
+gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.viewport(0,0,fw,fh);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+gl.uniform1f(U.mirror,-1);scene(flame,1);flames(flame);
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,c.width,c.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+gl.uniform1f(U.mirror,1);for(let z=-(dist%80);z<FAR+80;z+=80)put(GROUND,[0,0,z]);scene(flame,0);
+gl.useProgram(water);gl.uniform2f(W.cam,cx,cy);gl.uniform2f(W.proj,2*f/w,2*f/h);gl.uniform2f(W.res,c.width,c.height);
+gl.uniform1f(W.time,(performance.now()/1000)%62.8318);gl.uniform1f(W.dist,dist%628.318);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(W.tex,0);
+gl.bindBuffer(gl.ARRAY_BUFFER,river);gl.vertexAttribPointer(WA,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);
+gl.useProgram(prog);flames(flame)}
+function scene(flame,detail){
+for(const o of m)put(MOUNTS[o.v][detail],[o.x,0,o.z],[o.R,o.H,o.R],[0,0,o.a]);
+const bank=clamp(-jet.vx*.045,-.9,.9),pitch=clamp((tgt.y-jet.y)*.12,-.35,.35),J=[jet.x,jet.y,JZ];
+put(JET,J,[1,1,1],[bank,pitch,0]);
+const cb=Math.cos(bank),sb=Math.sin(bank);
+if(Math.abs(jet.vx)>6)for(const e of[-2.5,2.5])put(ball('#e8f1ff'),[jet.x+e*cb,jet.y+e*sb,JZ-3],[.04,.04,2.2],[0,0,0],1);
+for(const o of foes)put(FOE,[o.x,o.y,o.z],[1.3,1.3,1.3],[Math.sin(o.p*1.7)*.5,Math.cos(o.p*2.3)*.35,3.1416]);
+const missile=(o,col,dir)=>{put(ball('#dfe4ea'),[o.x,o.y,o.z],[.18,.18,.9],[0,0,0],.4);put(ball(col),[o.x,o.y,o.z-dir],[.3,.3,.8],[0,0,0],1)};
+for(const o of shots)missile(o,o.tg?'#5ff2ff':'#ffb347',o.tg?1.6:1);
+for(const o of bad){put(ball('#ff3b30'),[o.x,o.y,o.z],[.5,.5,1.3],[0,0,0],1);put(ball('#ffd0a0'),[o.x,o.y,o.z-.3],[.25,.25,.6],[0,0,0],1)}
+for(const o of fx){const r=o.life*.8;put(ball(o.life>.4?'#ffe27a':'#ff6a2b'),[o.x,o.y,o.z],[r,r,r],[o.life*7,o.life*5,0],1)}}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+c.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY};c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{if(!drag||!on)return;tgt.x=clamp(tgt.x+(e.clientX-drag.x)*.16,-26,26);tgt.y=clamp(tgt.y-(e.clientY-drag.y)*.11,2,23);drag={x:e.clientX,y:e.clientY}};
+c.onpointerup=c.onpointercancel=()=>drag=null;
+addEventListener('keydown',e=>{keys[e.key]=1;if(on&&(e.key.startsWith('Arrow')||e.key===' '||e.key.toLowerCase()==='l')){e.preventDefault();if(e.key===' ')fire();if(e.key.toLowerCase()==='l')lockFire()}});
+function fire(){if(!on||cool>0||ammo<1)return;cool=.35;ammo--;$('fire').textContent='FIRE '+ammo;side=-side;shots.push({x:jet.x+side*1.6,y:jet.y-.5,z:JZ+1})}
+const target=()=>foes.filter(o=>!o.dead&&o.z>JZ+15&&o.z<330).sort((a,b)=>a.z-b.z)[0];
+function lockFire(){const t=on&&lockT<=0&&target();if(!t)return;lockT=12;shots.push({x:jet.x,y:jet.y-.5,z:JZ+1,tg:t})}
+$('lock').onpointerdown=e=>{e.preventDefault();lockFire()};
+$('fire').onpointerdown=e=>{e.preventDefault();fire()};
+function boom(o,n){for(let i=0;i<n;i++)fx.push({x:o.x,y:o.y,z:o.z,vx:Math.random()*16-8,vy:Math.random()*16-8,life:.4+Math.random()*.4})}
+addEventListener('keyup',e=>keys[e.key]=0);
+function loop(t){if(!on)return;const dt=Math.min((t-last)/1000,.04);last=t;
+const k=28*dt;
+if(keys.ArrowLeft)tgt.x-=k;if(keys.ArrowRight)tgt.x+=k;if(keys.ArrowUp)tgt.y+=k*.7;if(keys.ArrowDown)tgt.y-=k*.7;
+tgt.x=clamp(tgt.x,-26,26);tgt.y=clamp(tgt.y,2,23);
+const a=1-Math.exp(-7*dt),ox=jet.x,oy=jet.y;jet.x+=(tgt.x-jet.x)*a;jet.y+=(tgt.y-jet.y)*a;jet.vx=(jet.x-ox)/dt;
+const v=Math.min(130,58+dist*.018);dist+=v*dt;
+let hit=false;
+for(const o of m){const pz=o.z;o.z-=v*dt;
+if(pz>JZ&&o.z<=JZ&&jet.y<o.H&&Math.abs(jet.x-o.x)<o.R*(1-jet.y/o.H)+.8)hit=true}
+m=m.filter(o=>o.z>4);
+cool-=dt;foeT-=dt;shake=Math.max(0,shake-dt);
+if(ammo<8&&(reload+=dt)>2){reload=0;ammo++}$('fire').textContent='FIRE '+ammo;
+if(foeT<=0){foes.push({x:Math.random()*36-18,y:7+Math.random()*13,z:320,p:Math.random()*6,t:1+Math.random()});foeT=Math.max(1,2.4-dist*.0002)}
+let hurt=false;
+for(const o of foes){const pz=o.z;o.z-=(v*.6+15)*dt;o.p+=dt;o.x+=Math.sin(o.p*1.7)*6*dt;o.y=clamp(o.y+Math.cos(o.p*2.3)*11*dt,4,22);o.t-=dt;
+if(o.t<=0&&o.z>70&&o.z<260){o.t=Math.max(.9,1.6-dist*.00008);const tt=(o.z-JZ)/(v+45);bad.push({x:o.x,y:o.y,z:o.z,vx:(clamp(jet.x+jet.vx*tt*.5,-26,26)-o.x)/tt,vy:(jet.y-o.y)/tt})}
+if(pz>JZ&&o.z<=JZ&&Math.abs(o.x-jet.x)<3&&Math.abs(o.y-jet.y)<2){hurt=true;o.dead=1;boom(o,20)}}
+for(const o of bad){const pz=o.z;o.z-=(v+45)*dt;o.x+=o.vx*dt;o.y+=o.vy*dt;
+if(pz>JZ&&o.z<=JZ&&Math.abs(o.x-jet.x)<1.8&&Math.abs(o.y-jet.y)<1.4){hurt=true;o.z=0;boom({x:jet.x,y:jet.y,z:JZ},14)}}
+for(const q of shots){if(q.tg){const t=q.tg;if(!t.dead&&t.z>JZ){const dx=t.x-q.x,dy=t.y-q.y,dz=t.z-q.z,d=Math.hypot(dx,dy,dz),step=200*dt;
+if(d<=step+3){t.dead=1;q.dead=1;kills++;boom(t,34)}else{q.x+=dx/d*step;q.y+=dy/d*step;q.z+=dz/d*step}}else q.dead=1;continue}
+const pz=q.z;q.z+=190*dt;
+let t=null;for(const o of foes)if(!o.dead&&o.z>pz-8&&Math.abs(o.x-q.x)<10&&Math.abs(o.y-q.y)<8&&(!t||o.z<t.z))t=o;
+if(t){const k=Math.min(1,7*dt);q.x+=(t.x-q.x)*k;q.y+=(t.y-q.y)*k;
+if(q.z>=t.z-4&&Math.abs(t.x-q.x)<3.5&&Math.abs(t.y-q.y)<3){t.dead=1;q.dead=1;kills++;boom(t,28)}}
+for(const o of m)if(!q.dead&&pz<o.z&&q.z>=o.z&&q.y<o.H&&Math.abs(q.x-o.x)<o.R*(1-q.y/o.H)){q.dead=1;boom(q,8)}}
+foes=foes.filter(o=>!o.dead&&o.z>4);bad=bad.filter(o=>o.z>4);shots=shots.filter(o=>!o.dead&&o.z<340);
+for(const o of fx){o.x+=o.vx*dt;o.y+=o.vy*dt;o.z=Math.max(5,o.z-v*.3*dt);o.life-=dt}
+fx=fx.filter(o=>o.life>0);
+if(hurt){shake=.4;shield--;$('sh').textContent='▮'.repeat(Math.max(0,shield))+'▯'.repeat(3-Math.max(0,shield))}
+next+=v*dt;while(next>16){next-=16;wall(FAR)}
+const far=Math.max(0,...m.filter(o=>!o.side).map(o=>o.z));
+if(FAR-far>Math.max(22,38-dist*.004))obstacle(FAR);
+$('dist').textContent=Math.floor(dist)+kills*500;draw();
+lockT=Math.max(0,lockT-dt);$('lock').textContent=lockT>0?Math.ceil(lockT)+'s':'LOCK';$('lock').classList.toggle('wait',lockT>0);
+const tl=lockT<=0&&target(),mk=$('mark');mk.hidden=!tl;if(tl){mk.style.left=w/2+(tl.x-jet.x*.85)*f/tl.z+'px';mk.style.top=h*.42+(jet.y+4-tl.y)*f/tl.z+'px'}
+if(hit||shield<=0)return end();requestAnimationFrame(loop)}
+function end(){on=false;drag=null;const s=Math.floor(dist)+kills*500,rec=s>best;if(rec){best=s;try{localStorage.setItem('jetbest4',s)}catch(e){}}
+$('best').textContent=best;$('title').textContent=rec?'New best!':'Crashed';$('msg').textContent='Score '+s+'. You shot down '+kills+(kills===1?' jet.':' jets.');$('go').textContent='Fly again';
+$('panel').hidden=false}
+$('go').onclick=()=>{reset();$('panel').hidden=true;on=true;last=performance.now();requestAnimationFrame(loop)};
+reset();size();draw();
+(function idle(){if(!on&&!matchMedia('(prefers-reduced-motion: reduce)').matches)draw();requestAnimationFrame(idle)})();
+new ResizeObserver(()=>{size();draw()}).observe(c);
+</script>
+
+</body></html>
